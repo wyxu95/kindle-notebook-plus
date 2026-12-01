@@ -1,0 +1,93 @@
+#!/bin/sh
+# Record button hooks for Kindle Scribe 3 firmware 5.20.1.0.2 KPPMainAppV2.
+set -eu
+pid=$(pidof KPPMainApp)
+expected=ba69626820a0fd55d636dc495a510d77d651f2f7dba923f63ff2f8781e624006
+expected_tr=6a3f8e19307845330a66dad6293efec5b1aa5fd44f447964b213ebd854a8edc8
+actual=$(sha256sum "/proc/$pid/exe" | cut -d ' ' -f 1)
+test "$actual" = "$expected" -o "$actual" = "$expected_tr"
+
+runtime=/var/run/kindle-notebook-recorder
+so="$runtime/native-toolbar-status.so"
+gdb_file=$(mktemp "$runtime/hook.XXXXXX")
+trap 'unlink "$gdb_file"' EXIT
+
+prepare_so() {
+    test -f "$so"
+    so_hash=$(sha256sum "$so" | cut -c 1-12)
+    so_ver="$runtime/native-toolbar-status.${so_hash}.so"
+    if [ ! -f "$so_ver" ]; then
+        cp "$so" "$so_ver"
+        chmod 755 "$so_ver"
+    fi
+}
+
+case "${1:-}" in
+    install|reload)
+        test -S "$runtime/control"
+        prepare_so
+        cat >"$gdb_file" <<GDB
+set unwindonsignal on
+if !((*(unsigned int*)0x3153dc4 == 0x01983101 && *(unsigned int*)0x19721bc == 0x4b324a31 && *(unsigned int*)0x19721c0 == 0xb08fb5f0) || (*(unsigned int*)0x19721bc == 0xf000f8df && *(unsigned int*)0x3153dc4 != 0x01983101))
+  printf "The toolbar has a different hook or instruction sequence.\n"
+  detach
+  quit 1
+end
+sharedlibrary libc
+set \$library = (void*)dlopen("$so_ver", 2)
+if \$library == 0
+  printf "Module load failed: %s\n", (char*)dlerror()
+  detach
+  quit 1
+end
+set \$build = (unsigned int)dlsym(\$library, "native_recorder_build")
+set \$tap = (unsigned int)dlsym(\$library, "native_recorder_tap")
+if \$build == 0 || \$tap == 0
+  printf "The recording module has missing symbols.\n"
+  detach
+  quit 1
+end
+set {unsigned int}0x19721c0 = \$tap
+set {unsigned int}0x19721bc = 0xf000f8df
+set {unsigned int}0x3153dc4 = \$build
+printf "Native recording hooks (%s): layout 0x%x, tap 0x%x\n", "$so_hash", \$build, \$tap
+detach
+GDB
+        ;;
+    remove)
+        cat >"$gdb_file" <<'GDB'
+if *(unsigned int*)0x19721bc == 0x4b324a31 && *(unsigned int*)0x3153dc4 == 0x01983101
+  printf "Recording hook already absent.\n"
+  detach
+  quit 0
+end
+if *(unsigned int*)0x19721bc != 0xf000f8df
+  printf "Unexpected toolbar instruction sequence.\n"
+  detach
+  quit 1
+end
+set {unsigned int}0x3153dc4 = 0x01983101
+set {unsigned int}0x19721bc = 0x4b324a31
+set {unsigned int}0x19721c0 = 0xb08fb5f0
+printf "Restored native toolbar code and configuration.\n"
+detach
+GDB
+        ;;
+    status)
+        cat >"$gdb_file" <<'GDB'
+if *(unsigned int*)0x19721bc == 0xf000f8df && *(unsigned int*)0x3153dc4 != 0x01983101
+  printf "recorder: installed (layout=0x%x tap=0x%x)\n", *(unsigned int*)0x3153dc4, *(unsigned int*)0x19721c0
+else
+  printf "recorder: stock (0x3153dc4=0x%x 0x19721bc=0x%x)\n", *(unsigned int*)0x3153dc4, *(unsigned int*)0x19721bc
+end
+detach
+GDB
+        ;;
+    *)
+        printf 'usage: %s install|reload|remove|status\n' "$0" >&2
+        exit 2
+        ;;
+esac
+
+timeout 15 gdb -nx -q -batch -iex 'set auto-solib-add off' \
+    -iex 'set print thread-events off' -p "$pid" -x "$gdb_file"
