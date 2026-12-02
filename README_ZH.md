@@ -54,8 +54,6 @@
 </td>
 <td valign="top">
 
-整合自 [kindle-notebook-recorder](https://github.com/wyxu95/kindle-notebook-recorder)。
-
 - **原生工具栏入口**：在官方笔记工具栏分割线上方直接注入麦克风按钮，视觉风格与系统图标完全一致。
 - **一键启停录音**：点击麦克风开始录音（图标自动切换为停止方块），再次点击即刻停止并保存。
 - **按笔记本与页面自动归档 WAV**：通过 ALSA `arecord`（`hw:0,14`）录制 **16 kHz / 16-bit 单声道 PCM WAV**，自动保存至：
@@ -74,8 +72,6 @@
 ### 3. 普通笔压感（`pen-pressure/`）
 
 <img src="assets/pen-pressure.png" alt="普通钢笔压感书写效果（test. / 测试）" width="420" />
-
-整合自 [kindle-pen-pressure](https://github.com/wyxu95/kindle-pen-pressure)。
 
 - **让普通钢笔拥有自然笔锋粗细变化**：通过 LIPC 向 `WetInkHandler` 注入 `thicknessPressureControlPoints` 曲线（`[[0,-0.5],[0.20,-0.10],[0.55,0.55],[1,1.0]]`），在保留普通钢笔（`mode 0`）圆润笔触的同时启用笔尖压感。
 - **50% ~ 200% 动态线宽**：工具栏粗细档位决定基准线宽；轻落笔最细约 0.5 倍，重压最粗可达约 2.0 倍，中英文书写均可自然出锋。

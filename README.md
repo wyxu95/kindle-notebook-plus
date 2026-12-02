@@ -54,8 +54,6 @@ A single `./install.sh` command builds, deploys, and activates all three enhance
 </td>
 <td valign="top">
 
-Integrated from [kindle-notebook-recorder](https://github.com/wyxu95/kindle-notebook-recorder).
-
 - **Native toolbar button**: Injects a microphone icon directly into the official notebook toolbar right above the divider.
 - **One-tap start / stop**: Tap the microphone to start recording (the icon switches to a stop square); tap again to finish and save.
 - **Page-linked WAV recordings**: Captures **16 kHz, 16-bit mono PCM WAV** audio via ALSA `arecord` (`hw:0,14`) and saves it to:
@@ -74,8 +72,6 @@ Integrated from [kindle-notebook-recorder](https://github.com/wyxu95/kindle-note
 ### 3. Pen Pressure Sensitivity (`pen-pressure/`)
 
 <img src="assets/pen-pressure.png" alt="Pressure-sensitive strokes written with the regular Pen" width="420" />
-
-Integrated from [kindle-pen-pressure](https://github.com/wyxu95/kindle-pen-pressure).
 
 - **Natural line variation on the regular Pen**: Configures `WetInkHandler`'s LIPC `thicknessPressureControlPoints` curve (`[[0,-0.5],[0.20,-0.10],[0.55,0.55],[1,1.0]]`) for ordinary Pen mode (`mode 0`), keeping its round nib feel.
 - **50% to 200% dynamic width**: The thickness selected in the toolbar sets the base width; light strokes taper down to ~0.5× while firmer tip pressure widens smoothly up to ~2.0×.
