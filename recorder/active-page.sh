@@ -2,7 +2,8 @@
 # The launch URI keeps the opening page. Follow the view selected by the editor.
 set -eu
 notebook=$1
-pid=$(cat /var/run/KPPMainApp.pid)
+# The recorder can see the process even when the framework owns a private PID file.
+pid=$(pidof KPPMainApp)
 case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
 pattern=" KPPMainApp: \\[$pid:[0-9]+\\] (\\[NotebookAppManager:INFO\\] Opening notebook with ID:|\\[EditorCoordinator:INFO\\] (Registering EditorView|Updating context for EditorView|Setting active EditorView|Unregistering EditorView))"
 

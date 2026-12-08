@@ -129,6 +129,7 @@ do_install() {
         files+=(
             "build/native-toolbar-status.so"
             "recorder/bridge.lua"
+            "recorder/notice.lua"
             "recorder/recording.sh"
             "recorder/active-page.sh"
             "recorder/hook.sh"
@@ -173,13 +174,14 @@ do_install() {
 
             mv \"\$stage/build/native-toolbar-status.so\" \"\$rec_dir/native-toolbar-status.so\"
             mv \"\$stage/recorder/bridge.lua\" \"\$rec_dir/bridge.lua\"
+            mv \"\$stage/recorder/notice.lua\" \"\$rec_dir/notice.lua\"
             mv \"\$stage/recorder/recording.sh\" \"\$rec_dir/recording.sh\"
             mv \"\$stage/recorder/active-page.sh\" \"\$rec_dir/active-page.sh\"
             mv \"\$stage/recorder/hook.sh\" \"\$rec_dir/hook.sh\"
             mv \"\$stage/recorder/microphone.svg\" \"\$rec_dir/microphone.svg\"
             mv \"\$stage/recorder/stop.svg\" \"\$rec_dir/stop.svg\"
             chmod 755 \"\$rec_dir/native-toolbar-status.so\" \"\$rec_dir/recording.sh\" \"\$rec_dir/active-page.sh\" \"\$rec_dir/hook.sh\"
-            chmod 644 \"\$rec_dir/bridge.lua\" \"\$rec_dir/microphone.svg\" \"\$rec_dir/stop.svg\"
+            chmod 644 \"\$rec_dir/bridge.lua\" \"\$rec_dir/microphone.svg\" \"\$rec_dir/stop.svg\" \"\$rec_dir/notice.lua\"
 
             # Start bridge.lua daemon if not already serving the control socket.
             bridge_alive=0

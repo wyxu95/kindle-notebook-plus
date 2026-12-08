@@ -56,6 +56,7 @@
 
 - **原生工具栏入口**：在官方笔记工具栏分割线上方直接注入麦克风按钮，视觉风格与系统图标完全一致。
 - **一键启停录音**：点击麦克风开始录音（图标自动切换为停止方块），再次点击即刻停止并保存。
+- **工作区录音提示**会在搜索栏下方显示正在录音的笔记名称。一次只能为一本笔记录音。在其他笔记里点击麦克风会显示提示，原录音继续。回到原笔记即可停止并保存。
 - **按笔记本与页面自动归档 WAV**：通过 ALSA `arecord`（`hw:0,14`）录制 **16 kHz / 16-bit 单声道 PCM WAV**，自动保存至：
   ```text
   documents/Recordings/<NotebookId>/<PageId>/<YYYY-MM-DD_HH-MM-SS>-<id>.wav
@@ -174,6 +175,7 @@ kindle-notebook-plus/
 ├── recorder/
 │   ├── native-toolbar.c       # 原生工具栏按钮 Hook（5 KB 独立 ARM32 .so）
 │   ├── bridge.lua             # 仅校验 UID 9000 的 Unix Socket 桥接守护进程
+│   ├── notice.lua             # 工作区录音提示和跨笔记录音冲突提示
 │   ├── recording.sh           # arecord 录音进程与 flock 并发控制
 │   ├── active-page.sh         # 当前活跃页面 ID 解析脚本
 │   ├── hook.sh                # 工具栏 Hook 安装/还原脚本
