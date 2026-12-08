@@ -13,6 +13,7 @@
  */
 
 #include <math.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -204,9 +205,9 @@ static int g_quarter = 0;           /* 0..3 */
 static int g_pending_quarter = -1;  /* -1 = none, 1 = after addPage, 3 = after prevPage */
 static int g_adding_page = 0;
 static int g_in_goto_page = 0;
-static int g_prepositioned_prev = 0;
+static int g_pending_page = -1;
 static int g_in_our_layout = 0;
-static int g_in_stroke_dispatch = 0;
+static _Thread_local int g_in_stroke_dispatch = 0;
 static int g_internal_act = 0;
 static int32_t g_synth_stroke_id = 0x40000000;
 
@@ -214,6 +215,47 @@ volatile u32 cn_swipes = 0;
 volatile u32 cn_strokes_split = 0;
 volatile u32 cn_pages_added = 0;
 volatile int cn_enabled = 1;
+
+/* The UI and dry-ink callbacks run on different threads. Keep both
+ * destinations alive for the entire stroke, including all seam crossings. */
+struct ink_route {
+    struct sp top, bottom;
+    int quarter, height;
+};
+static pthread_mutex_t route_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct ink_route route;
+static void *notebook_listeners[MAX_REG];
+
+static void release_route(struct ink_route *r)
+{
+    if (r->top.ctrl) sp_release(&r->top.ctrl);
+    if (r->bottom.ctrl) sp_release(&r->bottom.ctrl);
+}
+
+static struct ink_route retain_route(struct ink_route r)
+{
+    void *top = r.top.ctrl, *bottom = r.bottom.ctrl;
+    r.top.ctrl = r.bottom.ctrl = 0;
+    if (top) sp_copy_ctrl(&r.top.ctrl, &top);
+    if (bottom) sp_copy_ctrl(&r.bottom.ctrl, &bottom);
+    return r;
+}
+
+static void publish_route(void)
+{
+    struct ink_route next = {
+        {g_active_ev, g_active_ctrl}, {g_bot_ev, g_bot_ctrl},
+        g_quarter, (int)g_canvas_h
+    };
+    next = retain_route(next);
+    pthread_mutex_lock(&route_lock);
+    struct ink_route old = route;
+    route = next;
+    for (int i = 0; i < MAX_REG; i++)
+        notebook_listeners[i] = g_reg[i].ev ? (char *)g_reg[i].ev + 0x140 : 0;
+    pthread_mutex_unlock(&route_lock);
+    release_route(&old);
+}
 
 /* Custom libstdc++ _Sp_counted_base for heap-allocated Kindle::Stroke clones. */
 struct stroke_sp_block {
@@ -492,6 +534,7 @@ static void show_divider_line(void *container, float seam)
 
 static void restore_single_page_layout(int reactivate_top)
 {
+    g_quarter = 0;
     clear_wet_ink_frontbuffer();
     hide_divider_line();
     g_in_our_layout = 1;
@@ -512,14 +555,13 @@ static void restore_single_page_layout(int reactivate_top)
     if (g_bot_ev) {
         deactivate_bot_view();
     }
-    g_quarter = 0;
-    g_prepositioned_prev = 0;
     g_bot_root = 0;
     g_top_layer = 0;
     g_bot_layer = 0;
     g_bot_ev = 0;
     g_bot_ctrl = 0;
 
+    publish_route();
     if (reactivate_top && g_coord && g_active_ev && g_active_ctrl) {
         struct sp top_sp = { g_active_ev, 0 };
         sp_copy_ctrl(&top_sp.ctrl, &g_active_ctrl);
@@ -570,6 +612,8 @@ static int apply_quarter_layout(int new_quarter)
     }
     if (!bot_ctrl) bot_ctrl = lookup_reg_ctrl(bot_ev);
 
+    if (!bot_ctrl || bot_ev == g_active_ev || !g_active_ctrl) return 0;
+
     int was_split = (g_quarter > 0 && g_bot_ev == bot_ev);
     g_top_root = top_root;
     g_bot_root = bot_root;
@@ -581,6 +625,7 @@ static int apply_quarter_layout(int new_quarter)
     g_bot_ev = bot_ev;
     g_bot_ctrl = bot_ctrl;
     g_quarter = new_quarter;
+    publish_route();
 
     float offset = floorf(g_canvas_h * (float)new_quarter / 4.0f + 0.5f);
     float seam = g_canvas_h - offset;
@@ -654,13 +699,37 @@ void cn_seed_state(void *em, void *coord, void *active_ev, void *active_ctrl)
             if (root) find_editor_view_in_subtree(root, &g_active_ctrl, 0);
         }
     }
+    publish_route();
     klog(4, "KS3Scroll", "Seeded state em=%p coord=%p active_ev=%p active_ctrl=%p",
          g_editor_mgr, g_coord, g_active_ev, g_active_ctrl);
+}
+
+static void apply_pending_layout(void)
+{
+    if (!cn_enabled || g_in_goto_page || g_pending_quarter <= 0 || !g_active_ev)
+        return;
+    if (g_pending_page >= 0 && (!g_editor_mgr || em_cur_page(g_editor_mgr) != g_pending_page))
+        return;
+    int q = g_pending_quarter;
+    g_pending_quarter = -1;
+    if (apply_quarter_layout(q)) {
+        g_pending_page = -1;
+        g_adding_page = 0;
+    } else {
+        g_pending_quarter = q;
+    }
 }
 
 static void handle_vertical_step(int step_down)
 {
     cn_swipes++;
+    if (g_in_goto_page) return;
+    if (g_adding_page) {
+        apply_pending_layout();
+        return;
+    }
+    g_pending_page = -1;
+    g_pending_quarter = -1;
     if (step_down) {
         /* Finger swiped UP -> scroll viewport downward toward later pages. */
         if (g_quarter == 3) {
@@ -679,10 +748,6 @@ static void handle_vertical_step(int step_down)
             return;
         }
         /* No next page view currently mounted in container. */
-        if (g_adding_page) {
-            klog(4, "KS3Scroll", "Swipe UP ignored: addPage already pending");
-            return;
-        }
         if (g_editor_mgr) {
             struct opt_u32 cnt = {0, 0, {0, 0, 0}};
             em_page_count(&cnt, g_editor_mgr);
@@ -706,7 +771,6 @@ static void handle_vertical_step(int step_down)
                     cn_pages_added++;
                 } else {
                     g_adding_page = 0;
-    g_in_goto_page = 0;
                     g_pending_quarter = -1;
                 }
             }
@@ -724,63 +788,15 @@ static void handle_vertical_step(int step_down)
         }
         klog(4, "KS3Scroll", "Swipe DOWN at quarter=0 (cur=%d) -> turning to page %d (pending quarter=3)",
              cur, cur - 1);
-        void *container = 0;
-        void *cur_root = g_active_ev ? find_page_root(g_active_ev, &container) : 0;
-        void *prev_root = 0;
-        float cur_x = 0.0f, prev_x = 0.0f;
-        if (cur_root && container) {
-            struct rect cur_fr = {0};
-            view_get_frame(&cur_fr, cur_root);
-            cur_x = cur_fr.x;
-            find_adjacent_page(container, cur_root, cur_x, 0, &prev_root, &prev_x);
-        }
-
-        /* Run goto_page BEFORE touching prev_root's Y so container scrolls cleanly
-         * to (prev_x, 0) instead of (prev_x, -1986). */
+        /* The native turn can finish asynchronously. Only split the newly
+         * active page, after its adjacent editor has been registered. */
+        g_pending_page = cur - 1;
         g_pending_quarter = 3;
-        int ok = goto_page(cur - 1);
-        if (!ok) {
+        if (!goto_page(cur - 1)) {
+            g_pending_page = -1;
             g_pending_quarter = -1;
-            return;
-        }
-
-        /* Immediately position prev_root (top 1/4) and cur_root (bot 3/4) right
-         * after goto_page returns (BEFORE Frame 1 renders), even if
-         * setActiveEditorView hasn't fired asynchronously yet! */
-        if (g_active_ev) {
-            if (apply_quarter_layout(3)) {
-                g_pending_quarter = -1;
-            }
-        } else if (prev_root && cur_root && container) {
-            struct rect pfr = {0}, cfr = {0};
-            view_get_frame(&pfr, prev_root);
-            view_get_frame(&cfr, cur_root);
-            prev_x = pfr.x;
-            cur_x = cfr.x;
-            float offset = floorf(g_canvas_h * 3.0f / 4.0f + 0.5f);
-            float seam = g_canvas_h - offset;
-            clear_wet_ink_frontbuffer();
-            g_top_root = prev_root;
-            g_bot_root = cur_root;
-            g_top_layer = view_get_layer(prev_root);
-            g_bot_layer = view_get_layer(cur_root);
-            g_container = container;
-            g_top_orig_x = prev_x;
-            g_bot_orig_x = cur_x;
-            g_bot_ev = 0;
-            g_bot_ctrl = 0;
-            g_quarter = 3;
-            g_prepositioned_prev = 1;
-            struct rect r0 = { RECT_VTBL, prev_x, -offset, g_canvas_w, g_canvas_h };
-            struct rect r1 = { RECT_VTBL, prev_x, seam, g_canvas_w, g_canvas_h };
-            g_in_our_layout = 1;
-            view_set_frame(prev_root, &r0);
-            view_set_frame(cur_root, &r1);
-            g_in_our_layout = 0;
-            show_divider_line(container, seam);
-            view_invalidate(prev_root);
-            view_invalidate(cur_root);
-            view_invalidate(container);
+        } else {
+            apply_pending_layout();
         }
     }
 }
@@ -800,7 +816,6 @@ int cn_setup_standalone(void *self, void *nb_sp, void *vc_sp, void **ls_uptr, co
     g_pending_quarter = -1;
     g_adding_page = 0;
     g_in_goto_page = 0;
-    g_prepositioned_prev = 0;
     g_top_root = 0;
     g_bot_root = 0;
     g_top_layer = 0;
@@ -809,7 +824,9 @@ int cn_setup_standalone(void *self, void *nb_sp, void *vc_sp, void **ls_uptr, co
     g_bot_ctrl = 0;
     g_active_ev = 0;
     g_active_ctrl = 0;
+    g_pending_page = -1;
     memset(g_reg, 0, sizeof(g_reg));
+    publish_route();
     klog(4, "KS3Scroll", "setupStandaloneNotebookRendering em=%p", self);
     return orig_setup_standalone(self, nb_sp, vc_sp, ls_uptr, loc_fn);
 }
@@ -833,14 +850,10 @@ void cn_reg_ev(void *self, struct sp *ev, const struct fstr *note_id, const void
                 g_reg[slot].note_id[n] = 0;
             }
         }
+        publish_route();
         /* If we were waiting for an added or adjacent page to finish loading, apply now! */
         if (cn_enabled && !g_in_goto_page && g_pending_quarter > 0 && g_active_ev && ev->ptr != g_active_ev) {
-            int q = g_pending_quarter;
-            if (apply_quarter_layout(q)) {
-                g_pending_quarter = -1;
-                g_adding_page = 0;
-    g_in_goto_page = 0;
-            }
+            apply_pending_layout();
         } else if (cn_enabled && !g_in_goto_page && g_quarter > 0 && g_top_root && g_bot_root) {
             /* Guard against KUX async preload resetting our split frames. */
             float offset = floorf(g_canvas_h * (float)g_quarter / 4.0f + 0.5f);
@@ -862,21 +875,11 @@ void cn_reg_ev(void *self, struct sp *ev, const struct fstr *note_id, const void
 void cn_dereg_ev(void *self, struct sp *ev)
 {
     if (ev && ev->ptr) {
-        if (ev->ptr == g_bot_ev) {
-            g_bot_ev = 0;
-            g_bot_ctrl = 0;
-            g_bot_root = 0;
-            g_top_layer = 0;
-            g_bot_layer = 0;
-            g_quarter = 0;
-        }
+        if (g_quarter && (ev->ptr == g_bot_ev || ev->ptr == g_active_ev))
+            restore_single_page_layout(0);
         if (ev->ptr == g_active_ev) {
             g_active_ev = 0;
             g_active_ctrl = 0;
-            g_top_root = 0;
-            g_top_layer = 0;
-            g_bot_layer = 0;
-            g_quarter = 0;
         }
         for (int i = 0; i < MAX_REG; i++) {
             if (g_reg[i].ev == ev->ptr) {
@@ -884,6 +887,7 @@ void cn_dereg_ev(void *self, struct sp *ev)
                 break;
             }
         }
+        publish_route();
     }
     orig_dereg_ev(self, ev);
 }
@@ -896,53 +900,18 @@ void cn_set_act(void *self, struct sp *ev, const struct rect *canvas, const stru
         return;
     }
 
-    if (!ev || !ev->ptr) {
-        if (g_quarter > 0 && !g_prepositioned_prev) {
-            hide_divider_line();
-            g_quarter = 0;
-            g_bot_root = 0;
-            g_top_layer = 0;
-            g_bot_layer = 0;
-            g_bot_ev = 0;
-            g_bot_ctrl = 0;
-        }
-        g_active_ev = 0;
-        g_active_ctrl = 0;
-        orig_set_act(self, ev, canvas, note);
-        return;
-    }
-
-    g_active_ev = ev->ptr;
-    g_active_ctrl = ev->ctrl;
+    /* A native turn can bypass the horizontal pan callback. Detach the
+     * extra ink listener before the coordinator activates the next page. */
+    if (g_quarter > 0 && (!ev || ev->ptr != g_active_ev)) restore_single_page_layout(0);
+    g_active_ev = ev ? ev->ptr : 0;
+    g_active_ctrl = g_active_ev ? ev->ctrl : 0;
     if (canvas && canvas->w > 100.0f && canvas->h > 100.0f) {
         g_canvas_w = canvas->w;
         g_canvas_h = canvas->h;
     }
-    if (g_quarter > 0 && !g_prepositioned_prev) {
-        /* Native page navigation occurred while split; reset before applying pending. */
-        hide_divider_line();
-        g_quarter = 0;
-        g_bot_root = 0;
-        g_top_layer = 0;
-        g_bot_layer = 0;
-        g_bot_ev = 0;
-        g_bot_ctrl = 0;
-    }
-
+    publish_route();
     orig_set_act(self, ev, canvas, note);
-
-    if (cn_enabled && !g_in_goto_page && g_pending_quarter > 0) {
-        int q = g_pending_quarter;
-        g_prepositioned_prev = 0;
-        if (apply_quarter_layout(q)) {
-            g_pending_quarter = -1;
-            g_adding_page = 0;
-            g_in_goto_page = 0;
-        }
-    } else if (!g_in_goto_page && g_pending_quarter == 0) {
-        g_prepositioned_prev = 0;
-        g_pending_quarter = -1;
-    }
+    apply_pending_layout();
 }
 
 u32 cn_on_pan(void *self, void *pan_event)
@@ -956,7 +925,9 @@ u32 cn_on_pan(void *self, void *pan_event)
     u8 was_h = *(u8 *)(h + 0x96);
     float start_y = *(float *)(h + 0x9c);
 
+    void *before = g_active_ev;
     u32 ret = orig_on_pan(self, pan_event);
+    if (before != g_active_ev) return ret;
 
     u8 now_v = *(u8 *)(h + 0x95);
     u8 now_h = *(u8 *)(h + 0x96);
@@ -1006,19 +977,19 @@ static void emit_run(void *target_ev,
     *used_orig_id = 1;
     struct sp cloned = make_stroke_clone(orig_s, abs_pts, npts, sid);
     if (!cloned.ptr) return;
-    struct kindle_stroke *cs = (struct kindle_stroke *)cloned.ptr;
-    klog(4, "KS3Scroll", "  emit_run ev=%p n=%d sid=%d ltrb=(%d,%d,%d,%d) is_last=%d",
-         target_ev, npts, sid, (int)cs->left, (int)cs->top, (int)cs->right, (int)cs->bottom, is_last);
     g_in_stroke_dispatch = 1;
     orig_on_stroke((char *)target_ev + 0x140, &cloned, stylus_mode, is_last);
     g_in_stroke_dispatch = 0;
     sp_release(&cloned.ctrl);
 }
 
-void cn_on_stroke(void *dry_ink_listener, struct sp *stroke_sp, u32 stylus_mode, int is_last)
+static void dispatch_stroke(struct ink_route r, void *dry_ink_listener,
+                            struct sp *stroke_sp, u32 stylus_mode, int is_last)
 {
-    if (!cn_enabled || g_in_stroke_dispatch || g_quarter <= 0 || !g_active_ev || !g_bot_ev ||
-        !stroke_sp || !stroke_sp->ptr) {
+    /* After native navigation the incoming listener may still belong to
+     * the previous editor. Use the same active target as the split path. */
+    if (r.top.ctrl) dry_ink_listener = (char *)r.top.ptr + 0x140;
+    if (!r.top.ctrl || !r.bottom.ctrl || r.quarter <= 0) {
         orig_on_stroke(dry_ink_listener, stroke_sp, stylus_mode, is_last);
         return;
     }
@@ -1032,7 +1003,7 @@ void cn_on_stroke(void *dry_ink_listener, struct sp *stroke_sp, u32 stylus_mode,
     }
 
     /* Resolve stroke-space canvas height from StrokeContext. */
-    int stroke_h = (int)g_canvas_h;
+    int stroke_h = (int)r.height;
     struct sp ctx_sp = {0, 0};
     stroke_get_ctx(&ctx_sp, s);
     if (ctx_sp.ptr) {
@@ -1041,20 +1012,12 @@ void cn_on_stroke(void *dry_ink_listener, struct sp *stroke_sp, u32 stylus_mode,
     }
     if (ctx_sp.ctrl) sp_release(&ctx_sp.ctrl);
 
-    int offset_s = (int)((int64_t)stroke_h * g_quarter / 4);
+    int offset_s = (int)((int64_t)stroke_h * r.quarter / 4);
     int seam_s = stroke_h - offset_s;
 
     /* Denormalize incoming points to absolute screen-stroke coordinates. */
     int32_t base_x = s->is_normalized ? (int32_t)s->left : 0;
     int32_t base_y = s->is_normalized ? (int32_t)s->top : 0;
-
-    int32_t ay0 = (int32_t)pts[0].y + base_y;
-    int32_t ayN = (int32_t)pts[n - 1].y + base_y;
-    klog(4, "KS3Scroll",
-         "onStroke n=%d mode=%u norm=%u ltrb=(%d,%d,%d,%d) ay0=%d ayN=%d h=%d seam=%d off=%d q=%d",
-         n, stylus_mode, (u32)s->is_normalized,
-         (int)s->left, (int)s->top, (int)s->right, (int)s->bottom,
-         ay0, ayN, stroke_h, seam_s, offset_s, g_quarter);
 
     struct stroke_point *abs_in = (struct stroke_point *)malloc((size_t)n * sizeof(*abs_in));
     struct stroke_point *buf = (struct stroke_point *)malloc((size_t)(n + 4) * sizeof(*buf));
@@ -1098,7 +1061,7 @@ void cn_on_stroke(void *dry_ink_listener, struct sp *stroke_sp, u32 stylus_mode,
                 if (t_enter < 0.0) t_enter = 0.0;
                 if (t_enter > 1.0) t_enter = 1.0;
                 buf[cnt++] = interp_point(prev, curr, t_exit, clamp16(stroke_h - 1));
-                emit_run(g_active_ev, s, buf, cnt, stylus_mode, is_last, &used_orig_id);
+                emit_run(r.top.ptr, s, buf, cnt, stylus_mode, is_last, &used_orig_id);
                 runs_emitted++;
                 cnt = 0;
                 buf[cnt++] = interp_point(prev, curr, t_enter, 0);
@@ -1110,7 +1073,7 @@ void cn_on_stroke(void *dry_ink_listener, struct sp *stroke_sp, u32 stylus_mode,
                 if (t_enter < 0.0) t_enter = 0.0;
                 if (t_enter > 1.0) t_enter = 1.0;
                 buf[cnt++] = interp_point(prev, curr, t_exit, 0);
-                emit_run(g_bot_ev, s, buf, cnt, stylus_mode, is_last, &used_orig_id);
+                emit_run(r.bottom.ptr, s, buf, cnt, stylus_mode, is_last, &used_orig_id);
                 runs_emitted++;
                 cnt = 0;
                 buf[cnt++] = interp_point(prev, curr, t_enter, clamp16(stroke_h - 1));
@@ -1123,13 +1086,29 @@ void cn_on_stroke(void *dry_ink_listener, struct sp *stroke_sp, u32 stylus_mode,
     }
 
     if (cnt > 0) {
-        emit_run(cur_page == 0 ? g_active_ev : g_bot_ev, s, buf, cnt, stylus_mode, is_last, &used_orig_id);
+        emit_run(cur_page == 0 ? r.top.ptr : r.bottom.ptr, s, buf, cnt, stylus_mode, is_last, &used_orig_id);
         runs_emitted++;
     }
     if (runs_emitted > 1) cn_strokes_split++;
 
     free(abs_in);
     free(buf);
+}
+
+void cn_on_stroke(void *listener, struct sp *stroke, u32 mode, int last)
+{
+    if (!cn_enabled || g_in_stroke_dispatch || !stroke || !stroke->ptr) {
+        orig_on_stroke(listener, stroke, mode, last);
+        return;
+    }
+    pthread_mutex_lock(&route_lock);
+    int known = route.top.ptr && listener == (char *)route.top.ptr + 0x140;
+    for (int i = 0; !known && i < MAX_REG; i++)
+        known = listener == notebook_listeners[i];
+    struct ink_route current = known ? retain_route(route) : (struct ink_route){0};
+    pthread_mutex_unlock(&route_lock);
+    dispatch_stroke(current, listener, stroke, mode, last);
+    release_route(&current);
 }
 
 void cn_layer_changed(void *layer, void *old_state, void *new_state)
