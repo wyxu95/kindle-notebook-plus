@@ -42,7 +42,8 @@ if \$library == 0
 end
 set \$build = (unsigned int)dlsym(\$library, "native_recorder_build")
 set \$tap = (unsigned int)dlsym(\$library, "native_recorder_tap")
-if \$build == 0 || \$tap == 0
+set \$guard = (unsigned int)dlsym(\$library, "native_recorder_delete")
+if \$guard == 0 || \$build == 0 || \$tap == 0
   printf "The recording module has missing symbols.\n"
   detach
   quit 1
@@ -50,6 +51,7 @@ end
 set {unsigned int}0x19721c0 = \$tap
 set {unsigned int}0x19721bc = 0xf000f8df
 set {unsigned int}0x3153dc4 = \$build
+set {unsigned int}0x30e9bb0 = \$guard
 printf "Native recording hooks (%s): layout 0x%x, tap 0x%x\n", "$so_hash", \$build, \$tap
 detach
 GDB
@@ -66,6 +68,7 @@ if *(unsigned int*)0x19721bc != 0xf000f8df
   detach
   quit 1
 end
+set {unsigned int}0x30e9bb0 = 0x02411445
 set {unsigned int}0x3153dc4 = 0x01983101
 set {unsigned int}0x19721bc = 0x4b324a31
 set {unsigned int}0x19721c0 = 0xb08fb5f0

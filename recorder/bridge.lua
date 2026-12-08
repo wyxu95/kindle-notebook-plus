@@ -1,4 +1,4 @@
--- Accept only the Kindle framework user and the two fixed recorder commands.
+-- Accept only the Kindle framework user and validated recorder commands.
 local ffi = require("ffi")
 ffi.cdef[[
 struct address { unsigned short family; char path[108]; };
@@ -38,13 +38,24 @@ while true do
             c.setsockopt(client, 1, 20, timeout, ffi.sizeof(timeout))
             if c.recv(client, byte, 1, 0) == 1 then
                 local op = ffi.string(byte, 1)
+                local action
                 if op == "S" or op == "T" then
-                    local action = op == "S" and "status" or "toggle"
+                    action = op == "S" and "status" or "toggle"
+                elseif op == "D" and c.recv(client, byte, 1, 0) == 1 then
+                    local n = ffi.cast("unsigned char", byte[0])
+                    local id = ffi.new("char[128]")
+                    if n > 0 and n <= 128 and c.recv(client, id, n, 256) == n then
+                        local name = ffi.string(id, n)
+                        if name:match("^[%w_!%-]+$") then action = "can-delete " .. name end
+                    end
+                end
+                if action then
                     local pipe = assert(io.popen("su -s /bin/sh -c '" .. ctl .. " " .. action .. "' voicetranscriptiond"))
                     local result = pipe:read("*l")
                     pipe:close()
                     local answer = "E"
-                    if result == "recording" then answer = "R"
+                    if result == "allowed" then answer = "Y"
+                    elseif result == "recording" then answer = "R"
                     elseif result == "idle" or (result and result:sub(1, 1) == "/") then answer = "I" end
                     c.send(client, answer, 1, 0x4000)
                 end

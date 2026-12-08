@@ -173,6 +173,12 @@ do_install() {
             chmod 2750 /mnt/base-us/documents/Recordings
 
             mv \"\$stage/build/native-toolbar-status.so\" \"\$rec_dir/native-toolbar-status.so\"
+            # Reload a running bridge when upgrading its socket protocol.
+            if ! cmp -s \"\$stage/recorder/bridge.lua\" \"\$rec_dir/bridge.lua\"; then
+                old_bridge=\$(pgrep -f \"^\$rec_dir/luajit \$rec_dir/bridge[.]lua([ ]|\$)\" || true)
+            else
+                old_bridge=''
+            fi
             mv \"\$stage/recorder/bridge.lua\" \"\$rec_dir/bridge.lua\"
             mv \"\$stage/recorder/notice.lua\" \"\$rec_dir/notice.lua\"
             mv \"\$stage/recorder/recording.sh\" \"\$rec_dir/recording.sh\"
@@ -183,9 +189,13 @@ do_install() {
             chmod 755 \"\$rec_dir/native-toolbar-status.so\" \"\$rec_dir/recording.sh\" \"\$rec_dir/active-page.sh\" \"\$rec_dir/hook.sh\"
             chmod 644 \"\$rec_dir/bridge.lua\" \"\$rec_dir/microphone.svg\" \"\$rec_dir/stop.svg\" \"\$rec_dir/notice.lua\"
 
+            if [ -n \"\$old_bridge\" ]; then
+                kill \$old_bridge
+                sleep 1
+            fi
             # Start bridge.lua daemon if not already serving the control socket.
             bridge_alive=0
-            if [ -S \"\$rec_dir/control\" ] && ps -ef | grep -v grep | grep -q \"\$rec_dir/bridge.lua\"; then
+            if [ -S \"\$rec_dir/control\" ] && pgrep -f \"^\$rec_dir/luajit \$rec_dir/bridge[.]lua([ ]|\$)\" >/dev/null; then
                 bridge_alive=1
             fi
             if [ \"\$bridge_alive\" = '0' ]; then

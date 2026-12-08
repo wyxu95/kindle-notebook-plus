@@ -41,7 +41,7 @@ unsigned int g_unix_fd_add(int,int,int(*)(int,int,void*),void*);
 ]]
 local C = ffi.C
 local gtk = ffi.load("libgtk-x11-2.0.so.0")
-local conflict = arg[1] == "conflict"
+local conflict = arg[1] ~= "workspace"
 local id = assert(arg[2]:match("^[%w_!%-]+$"))
 
 local function follow_parent(parent)
@@ -85,7 +85,8 @@ end
 local title = line([[sqlite3 -readonly /var/local/ksdk.asset.db "SELECT coalesce(nullif(json_extract(ADDITIONAL_DATA,'$.title'),''),TITLE) FROM Nodes WHERE ASSET_ID=']] .. id .. [[' LIMIT 1"]])
 if title == "" then title = id end
 local message = '“' .. title .. '”笔记正在录音'
-if conflict then message = '不能同时为两本笔记录音。请先停止“' .. title .. '”的录音。' end
+if arg[1] == "deleting" then message = "笔记正在录音"
+elseif conflict then message = '不能同时为两本笔记录音。请先停止“' .. title .. '”的录音。' end
 
 gtk.gtk_init(nil,nil)
 local win = gtk.gtk_window_new(1)

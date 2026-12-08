@@ -82,7 +82,7 @@ _Static_assert(sizeof(struct firmware_string) == 24, "wrong string ABI");
 _Static_assert(sizeof(struct option) == 116, "wrong option ABI");
 _Static_assert(sizeof(struct icon_node) == 104, "wrong icon ABI");
 
-static int request(char operation)
+static int exchange(const char *message, u32 length)
 {
     char answer = 0;
     int fd = socket(1, 1 | 0x80000, 0);
@@ -91,9 +91,15 @@ static int request(char operation)
     setsockopt(fd, 1, 20, &deadline, sizeof deadline);
     setsockopt(fd, 1, 21, &deadline, sizeof deadline);
     if (connect(fd, &bridge, sizeof bridge) == 0 &&
-        send(fd, &operation, 1, 0x4000) == 1)
+        send(fd, message, length, 0x4000) == (int)length)
         recv(fd, &answer, 1, 0);
     close(fd);
+    return answer;
+}
+
+static int request(char operation)
+{
+    int answer = exchange(&operation, 1);
     return answer == 'R' ? 1 : answer == 'I' ? 0 : -1;
 }
 
@@ -216,4 +222,39 @@ void native_recorder_tap(const void *capture, void **button_ref)
     for (unsigned i = 0; i < 3; i++)
         release_view(&svg[i].refcount);
     invalidate(button);
+}
+
+// Both the menu action and its confirmation enter this firmware method.
+// Resolve the same asset ID as the stock handler before forwarding the action.
+extern void destroy_string(struct firmware_string *)
+    __asm__("_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEED1Ev");
+
+int native_recorder_delete(void *self, void ***targets, void *context)
+{
+    int (*execute)(void *, void ***, void *) = (void *)0x02411445;
+    if (!targets || targets[0] == targets[1])
+        return execute(self, targets, context);
+
+    // This single-notebook action operates on the first shared pointer.
+    void *asset = *targets[0];
+    if (!asset) return 0;
+    void **methods = *(void ***)asset;
+    void (*get_id)(void *, void *) = methods[2];
+    void (*as_string)(struct firmware_string *, void *) = (void *)0x027f9185;
+    void (*release_id)(void *) = (void *)0x027f980d;
+    unsigned long long value[12];
+    struct firmware_string id;
+    get_id(value, asset);
+    as_string(&id, value);
+    release_id(value);
+    char message[130];
+    message[0] = 'D';
+    u32 n = id.length;
+    if (n > 0 && n < sizeof(message)-1)
+        for (u32 j = 0; j < n; ++j) message[j+2] = id.data[j];
+    destroy_string(&id);
+    if (!n || n >= sizeof(message)-1) return 0;
+    message[1] = (char)n;
+    if (exchange(message, n+2) != 'Y') return 0;
+    return execute(self, targets, context);
 }

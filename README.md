@@ -57,6 +57,7 @@ A single `./install.sh` command builds, deploys, and activates all three enhance
 - **Native toolbar button**: Injects a microphone icon directly into the official notebook toolbar right above the divider.
 - **One-tap start / stop**: Tap the microphone to start recording (the icon switches to a stop square); tap again to finish and save.
 - **Workspace recording indicator** shows the recording notebook below the search bar. Only one notebook can record at a time. Tapping the microphone in another notebook shows a warning and keeps the original recording running. Return to the original notebook to stop and save.
+- **Deletion protection** checks the native permanent-delete target against the recording owner, including at confirmation. Stop the recording before deleting its notebook. The guard requires the local recorder bridge to authorize deletion.
 - **Page-linked WAV recordings**: Captures **16 kHz, 16-bit mono PCM WAV** audio via ALSA `arecord` (`hw:0,14`) and saves it to:
   ```text
   documents/Recordings/<NotebookId>/<PageId>/<YYYY-MM-DD_HH-MM-SS>-<id>.wav

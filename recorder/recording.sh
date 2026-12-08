@@ -67,6 +67,19 @@ recording_owner() {
 }
 
 case "${1:-}" in
+    can-delete)
+        if recording; then
+            recording_owner
+            if [ "$owner" = "$2" ]; then
+                DISPLAY=:0.0 "$runtime/luajit" "$runtime/notice.lua" deleting "$owner" \
+                    </dev/null >/dev/null 2>&1 9>&- &
+                echo "笔记正在录音" >&2
+                exit 1
+            fi
+        fi
+        echo allowed
+        exit 0
+        ;;
     start|toggle)
         if recording; then
             # Only the notebook that started the recording may toggle it off.
