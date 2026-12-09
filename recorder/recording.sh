@@ -66,17 +66,32 @@ recording_owner() {
     owner=${owner%%/*}
 }
 
+# Any notebook may stop a recording whose notebook has left the device.
+owner_present() {
+    [ -d "/mnt/us/.notebooks/$owner" ]
+}
+
+# Deleting a folder deletes every notebook below it. Both IDs are validated.
+# An unreadable library keeps the folder.
+owner_inside() {
+    inside=$(sqlite3 -readonly /var/local/ksdk.asset.db "WITH RECURSIVE tree(id) AS (
+        SELECT '$1' UNION SELECT FOLDER_ID FROM Folders JOIN tree ON PARENT_FOLDER_ID = id)
+        SELECT 1 FROM Nodes WHERE ASSET_ID = '$owner' AND PARENT_FOLDER_ID IN tree LIMIT 1") || return 0
+    [ -n "$inside" ]
+}
+
 case "${1:-}" in
     can-delete)
         if recording; then
             recording_owner
-            if [ "$owner" = "$2" ]; then
+            if [ "$owner" = "$2" ] || owner_inside "$2"; then
                 DISPLAY=:0.0 "$runtime/luajit" "$runtime/notice.lua" deleting "$owner" \
                     </dev/null >/dev/null 2>&1 9>&- &
-                echo "笔记正在录音" >&2
+                echo "笔记正在录音: kept $2" >&2
                 exit 1
             fi
         fi
+        echo "can-delete: allowed $2" >&2
         echo allowed
         exit 0
         ;;
@@ -85,7 +100,7 @@ case "${1:-}" in
             # Only the notebook that started the recording may toggle it off.
             current_notebook || exit 1
             recording_owner
-            if [ "$notebook" != "$owner" ]; then
+            if [ "$notebook" != "$owner" ] && owner_present; then
                 DISPLAY=:0.0 "$runtime/luajit" "$runtime/notice.lua" conflict "$owner" \
                     </dev/null >/dev/null 2>&1 9>&- &
                 echo "Another notebook is recording." >&2
@@ -118,12 +133,19 @@ case "${1:-}" in
             printf '%s\n' "$destination" > "$state/ready"
             setsid /bin/sh "$0" worker "$draft" "$destination" "$notebook" \
                 </dev/null >"$state/arecord.log" 2>&1 9>&- &
-            for attempt in 1 2 3 4 5 6 7 8 9 10; do
-                if recording && [ "$(wc -c < "$draft")" -gt 44 ]; then
+            worker=$!
+            # The toolbar waits on this reply. Answer as soon as audio flows,
+            # and stop waiting once a failed worker has exited.
+            i=0
+            while [ $i -lt 50 ]; do
+                size=$(wc -c 2>/dev/null < "$draft" || :)
+                if recording && [ "${size:-0}" -gt 44 ]; then
                     printf '%s\n' recording
                     exit 0
                 fi
-                usleep 100000
+                kill -0 "$worker" 2>/dev/null || break
+                usleep 20000
+                i=$((i + 1))
             done
             if recording; then kill -INT "$mic_pid"; fi
             cat "$state/arecord.log" >&2
@@ -139,7 +161,7 @@ case "${1:-}" in
     status)
         if recording; then
             recording_owner
-            if ! current_notebook || [ "$notebook" = "$owner" ]; then
+            if ! current_notebook || [ "$notebook" = "$owner" ] || ! owner_present; then
                 echo recording
                 exit 0
             fi
@@ -155,12 +177,14 @@ esac
 
 destination=$(cat "$state/ready")
 kill -INT "$mic_pid"
-for attempt in 1 2 3 4 5 6 7 8 9 10; do
+i=0
+while [ $i -lt 50 ]; do
     if [ -s "$destination" ]; then
         printf '%s\n' "$destination"
         exit 0
     fi
-    usleep 100000
+    usleep 20000
+    i=$((i + 1))
 done
 cat "$state/arecord.log" >&2
 exit 1

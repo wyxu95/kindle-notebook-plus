@@ -22,7 +22,13 @@ case "${1:-on}" in
         ;;
     status)
         if pid=$(pidof WetInkHandler 2>/dev/null); then
-            cur=$(cat "$state_file" 2>/dev/null || printf 'unknown')
+            cur=unknown
+            set_pid=
+            read -r cur set_pid 2>/dev/null < "$state_file" || true
+            # WetInkHandler keeps the curve in memory. A new process uses the stock curve.
+            if [ -n "$set_pid" ] && [ "$set_pid" != "$pid" ]; then
+                cur="stock (WetInkHandler restarted, run '$0 on')"
+            fi
             printf 'pen-pressure: %s (WetInkHandler pid=%s)\n' "$cur" "$pid"
         else
             printf 'pen-pressure: WetInkHandler not running\n'
@@ -44,5 +50,5 @@ lipc-set-prop com.lab126.wetinkhandler setAllInOneCustomConfig \
     "{\"thicknessPressureControlPoints\":$points}"
 
 mkdir -p "$state_dir"
-printf '%s\n' "$mode" > "$state_file"
+printf '%s %s\n' "$mode" "$(pidof WetInkHandler || true)" > "$state_file"
 printf 'pen-pressure: %s\n' "$mode"

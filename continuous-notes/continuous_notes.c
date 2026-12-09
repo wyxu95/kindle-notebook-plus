@@ -2,7 +2,7 @@
  * Native continuous-scrolling standalone notebook module for Kindle Scribe 3
  * Firmware 5.20.1.0.2 (KPPMainAppV2, ARM32 Thumb-2).
  *
- * Hooks 7 pure vtable slots (zero .text code patching):
+ * Hooks 10 pure vtable slots (zero .text code patching):
  *   0x03141ec0  krpp::feature::notetaking::EditorManager::setupStandaloneNotebookRendering
  *   0x03143ad4  kux::EditorCoordinator::registerEditorView
  *   0x03143ae0  kux::EditorCoordinator::setActiveEditorView
@@ -10,6 +10,9 @@
  *   0x0313b5c8  krpp::feature::contentRendering::events::KUIEventHandler::onPanEvent
  *   0x0314abf4  kedit::EditorView::onStrokeReceived (DryInkListener vtable +0x08)
  *   0x0314eb24  kui::Layer::onStateChanged (guards split frames from async KUX resets)
+ *   0x03141e38  krpp::feature::notetaking::EditorManager complete destructor
+ *   0x03141e3c  krpp::feature::notetaking::EditorManager deleting destructor
+ *   0x03141e48  krpp::feature::notetaking::EditorManager slot 4 (runs at notebook close)
  */
 
 #include <math.h>
@@ -130,6 +133,10 @@ static const reg_ev_fn orig_reg_ev = (reg_ev_fn)0x016de9d5;
 static const dereg_ev_fn orig_dereg_ev = (dereg_ev_fn)0x016dbbe9;
 static const set_act_fn orig_set_act = (set_act_fn)0x016df1bd;
 static const on_pan_fn orig_on_pan = (on_pan_fn)0x0161b7d9;
+typedef void *(*em_this_fn)(void *self);
+static const em_this_fn orig_em_destroy = (em_this_fn)0x016ac651;
+static const em_this_fn orig_em_delete = (em_this_fn)0x016ac729;
+static const em_this_fn orig_em_close = (em_this_fn)0x016aec05;
 static const on_stroke_fn orig_on_stroke = (on_stroke_fn)0x0182f391;
 static const layer_changed_fn orig_layer_changed = (layer_changed_fn)0x018a95b1;
 static const get_layer_fn view_get_layer = (get_layer_fn)0x018901e1;
@@ -209,6 +216,9 @@ static int g_pending_page = -1;
 static int g_in_our_layout = 0;
 static _Thread_local int g_in_stroke_dispatch = 0;
 static int g_internal_act = 0;
+/* Set from the thread that closes or destroys the EditorManager; the UI
+ * thread hooks drop the notebook state before they touch it again. */
+static void *volatile g_closed_em = 0;
 static int32_t g_synth_stroke_id = 0x40000000;
 
 volatile u32 cn_swipes = 0;
@@ -803,7 +813,7 @@ static void handle_vertical_step(int step_down)
 
 /* ==================== VTABLE HOOKS ==================== */
 
-int cn_setup_standalone(void *self, void *nb_sp, void *vc_sp, void **ls_uptr, const void *loc_fn)
+static void reset_notebook_state(void *em)
 {
     if (g_divider_sp.ctrl) {
         sp_release(&g_divider_sp.ctrl);
@@ -811,7 +821,7 @@ int cn_setup_standalone(void *self, void *nb_sp, void *vc_sp, void **ls_uptr, co
     g_divider_sp.ptr = 0;
     g_divider_sp.ctrl = 0;
     g_divider_parent = 0;
-    g_editor_mgr = self;
+    g_editor_mgr = em;
     g_quarter = 0;
     g_pending_quarter = -1;
     g_adding_page = 0;
@@ -827,8 +837,50 @@ int cn_setup_standalone(void *self, void *nb_sp, void *vc_sp, void **ls_uptr, co
     g_pending_page = -1;
     memset(g_reg, 0, sizeof(g_reg));
     publish_route();
+}
+
+int cn_setup_standalone(void *self, void *nb_sp, void *vc_sp, void **ls_uptr, const void *loc_fn)
+{
+    g_closed_em = 0;
+    reset_notebook_state(self);
     klog(4, "KS3Scroll", "setupStandaloneNotebookRendering em=%p", self);
     return orig_setup_standalone(self, nb_sp, vc_sp, ls_uptr, loc_fn);
+}
+
+/* The firmware closes a notebook without deregistering its EditorViews, then
+ * frees the EditorManager. Vertical swipes in a book reach the same pan hook,
+ * so the state of a closed notebook must not survive. */
+static void mark_closed(void *self, const char *how)
+{
+    if (self && self == g_editor_mgr) g_closed_em = self;
+    klog(4, "KS3Scroll", "EditorManager %s em=%p (notebook em=%p)", how, self, g_editor_mgr);
+}
+
+void *cn_em_closing(void *self)
+{
+    mark_closed(self, "closing");
+    return orig_em_close(self);
+}
+
+void *cn_em_destroyed(void *self)
+{
+    mark_closed(self, "destroyed");
+    return orig_em_destroy(self);
+}
+
+void *cn_em_deleted(void *self)
+{
+    mark_closed(self, "deleted");
+    return orig_em_delete(self);
+}
+
+static void drop_closed_notebook(void)
+{
+    if (!g_closed_em || g_closed_em != g_editor_mgr) return;
+    g_closed_em = 0;
+    reset_notebook_state(0);
+    g_coord = 0;
+    klog(4, "KS3Scroll", "Dropped the state of the closed notebook");
 }
 
 void cn_reg_ev(void *self, struct sp *ev, const struct fstr *note_id, const void *p1, const void *p2)
@@ -916,6 +968,7 @@ void cn_set_act(void *self, struct sp *ev, const struct rect *canvas, const stru
 
 u32 cn_on_pan(void *self, void *pan_event)
 {
+    drop_closed_notebook();
     if (!cn_enabled || !g_coord || !g_active_ev) {
         return orig_on_pan(self, pan_event);
     }
@@ -1113,6 +1166,7 @@ void cn_on_stroke(void *listener, struct sp *stroke, u32 mode, int last)
 
 void cn_layer_changed(void *layer, void *old_state, void *new_state)
 {
+    drop_closed_notebook();
     if (cn_enabled && g_quarter > 0 && !g_in_our_layout && layer &&
         (layer == g_top_layer || layer == g_bot_layer)) {
         float *rect = (float *)((char *)layer + 0x18);

@@ -224,18 +224,19 @@ void native_recorder_tap(const void *capture, void **button_ref)
     invalidate(button);
 }
 
-// Both the menu action and its confirmation enter this firmware method.
+// Both the menu action and its confirmation enter the handler's execute method.
 // Resolve the same asset ID as the stock handler before forwarding the action.
 extern void destroy_string(struct firmware_string *)
     __asm__("_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEED1Ev");
 
-int native_recorder_delete(void *self, void ***targets, void *context)
+typedef int (*execute_fn)(void *, void ***, void *);
+
+static int guard_delete(void *self, void ***targets, void *context, execute_fn execute)
 {
-    int (*execute)(void *, void ***, void *) = (void *)0x02411445;
     if (!targets || targets[0] == targets[1])
         return execute(self, targets, context);
 
-    // This single-notebook action operates on the first shared pointer.
+    // Both stock handlers act on the first shared pointer only.
     void *asset = *targets[0];
     if (!asset) return 0;
     void **methods = *(void ***)asset;
@@ -257,4 +258,16 @@ int native_recorder_delete(void *self, void ***targets, void *context)
     message[1] = (char)n;
     if (exchange(message, n+2) != 'Y') return 0;
     return execute(self, targets, context);
+}
+
+// PermanentlyDeleteNotebookActionHandler::execute
+int native_recorder_delete(void *self, void ***targets, void *context)
+{
+    return guard_delete(self, targets, context, (execute_fn)0x02411445);
+}
+
+// PermanentlyDeleteFolderActionHandler::execute deletes every notebook below the folder.
+int native_recorder_delete_folder(void *self, void ***targets, void *context)
+{
+    return guard_delete(self, targets, context, (execute_fn)0x0240ffb5);
 }

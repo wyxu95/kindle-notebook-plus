@@ -41,7 +41,7 @@
 - **4 px 黑色实线分页分割线**：在上下两页交界处渲染清晰的 4 px 黑色实线（`divider.svg`），页面边界一目了然。
 - **末页自动加页**：滑动到最后一页底部继续上滑时，自动调用原生 `EditorManager::addPage` 创建新页并无缝衔接。
 - **跨分割线连续书写与擦除**：跨越黑色分割线的笔画与橡皮擦会自动在笔画坐标系（`Kindle::Stroke`）中精确拆分，分别写入上下两页原生页面，并调用 `DryInkManager::clearFrontBufferStateAll` 彻底消除滑动时的湿墨残影。
-- **纯虚表 Hook**：仅修改 `KPPMainAppV2` 的 7 个虚表槽位，不修改任何 `.text` 指令代码。
+- **纯虚表 Hook**：仅修改 `KPPMainAppV2` 的 10 个虚表槽位，不修改任何 `.text` 指令代码。关闭笔记时会清除其滚动状态，在书籍和文档中滑动不受影响。
 
 ---
 
@@ -56,14 +56,14 @@
 
 - **原生工具栏入口**：在官方笔记工具栏分割线上方直接注入麦克风按钮，视觉风格与系统图标完全一致。
 - **一键启停录音**：点击麦克风开始录音（图标自动切换为停止方块），再次点击即刻停止并保存。
-- **工作区录音提示**会在搜索栏下方显示正在录音的笔记名称。一次只能为一本笔记录音。在其他笔记里点击麦克风会显示提示，原录音继续。回到原笔记即可停止并保存。
-- **录音删除保护**会在工作区发起永久删除和确认删除时核对笔记 ID。删除正在录音的笔记会提示“笔记正在录音”。停止录音后即可删除。删除操作需要本机录音服务正常响应。
+- **工作区录音提示**会在搜索栏下方显示正在录音的笔记名称。一次只能为一本笔记录音。在其他笔记里点击麦克风会显示提示，原录音继续。回到原笔记即可停止并保存。如果原笔记已不在设备上，在任意笔记点击麦克风即可停止并保存。
+- **录音删除保护**会在工作区发起永久删除和确认删除时核对笔记 ID，删除文件夹时会核对其中各层级的所有笔记。删除正在录音的笔记或包含它的文件夹会提示“笔记正在录音”。停止录音后即可删除。删除操作需要本机录音服务正常响应。
 - **按笔记本与页面自动归档 WAV**：通过 ALSA `arecord`（`hw:0,14`）录制 **16 kHz / 16-bit 单声道 PCM WAV**，自动保存至：
   ```text
   documents/Recordings/<NotebookId>/<PageId>/<YYYY-MM-DD_HH-MM-SS>-<id>.wav
   ```
-  连接 USB 即可直接拷贝读取。录音过程中翻页或连续滚动，音频仍归属到开始录音的那一页。
-- **权限隔离架构**：通过轻量级 `luajit` Unix Socket 守护进程（`bridge.lua`）仅接受 UID `9000`（`framework`）的状态与启停请求，实际录音由低权限用户 `voicetranscriptiond` 执行。
+  连接 USB 即可直接拷贝读取。录音过程中翻页或连续滚动，音频仍归属到开始录音的那一页。录音服务会记录当前笔记的页面事件，系统日志轮转后仍能识别当前页。
+- **权限隔离架构**：通过轻量级 `luajit` Unix Socket 守护进程（`bridge.lua`）仅接受 UID `9000`（`framework`）的状态、启停与删除核对请求，实际录音由低权限用户 `voicetranscriptiond` 执行。
 
 </td>
 </tr>
@@ -153,8 +153,8 @@ ZIG="python3 -m ziglang" ./install.sh install kindle
 
 | 功能模块 | 实现机制 | 运行时目录 | 持久化影响 |
 | --- | --- | --- | --- |
-| **连续滑动笔记** | `KPPMainAppV2` 7 个纯虚表 Hook | `/var/run/kindle-continuous-notes` | 无（仅当前会话生效） |
-| **工具栏录音** | `KPPMainAppV2` 2 处工具栏 Hook + `luajit` Socket | `/var/run/kindle-notebook-recorder` | WAV 保存至 `documents/Recordings/` |
+| **连续滑动笔记** | `KPPMainAppV2` 10 个纯虚表 Hook | `/var/run/kindle-continuous-notes` | 无（仅当前会话生效） |
+| **工具栏录音** | `KPPMainAppV2` 2 处工具栏 Hook + 2 个删除操作虚表 Hook + `luajit` Socket | `/var/run/kindle-notebook-recorder` | WAV 保存至 `documents/Recordings/` |
 | **普通笔压感** | LIPC `com.lab126.wetinkhandler setAllInOneCustomConfig` | `/var/run/kindle-pen-pressure` | 笔迹线宽原生保存于笔记中 |
 
 - **不写入系统分区（RootFS）**：所有运行时文件均部署在 `/var/run`（tmpfs）中。设备重启后所有 Hook 自动失效，重新执行 `./install.sh install kindle` 即可恢复启用；已保存的笔记与 WAV 录音不受任何影响。
@@ -172,7 +172,7 @@ kindle-notebook-plus/
 ├── continuous-notes/
 │   ├── continuous_notes.c     # 1/4 页滑动、跨页笔迹拆分、分割线、自动加页
 │   ├── divider.svg            # 4 px 黑色实线分割线
-│   └── hook.sh                # 7 槽位纯虚表 Hook 安装/还原脚本
+│   └── hook.sh                # 10 槽位纯虚表 Hook 安装/还原脚本
 ├── recorder/
 │   ├── native-toolbar.c       # 原生工具栏按钮 Hook（5 KB 独立 ARM32 .so）
 │   ├── bridge.lua             # 仅校验 UID 9000 的 Unix Socket 桥接守护进程

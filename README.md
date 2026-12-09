@@ -41,7 +41,7 @@ A single `./install.sh` command builds, deploys, and activates all three enhance
 - **Crisp 4 px black seam divider**: Renders a solid black horizontal line (`divider.svg`) directly across the boundary between the upper and lower pages so page transitions stay unmistakable.
 - **Auto-add page at the bottom**: Swiping up past the bottom of the last page automatically appends a new native page via `EditorManager::addPage`.
 - **Cross-seam handwriting & erasing**: Strokes and eraser gestures crossing the black divider are transparently split in stroke space (`Kindle::Stroke`) and routed to both the upper and lower native pages, with `DryInkManager::clearFrontBufferStateAll` eliminating wet-ink ghosting on scroll.
-- **Pure vtable hooks**: Uses 7 vtable slots in `KPPMainAppV2` with zero `.text` instruction patching.
+- **Pure vtable hooks**: Uses 10 vtable slots in `KPPMainAppV2` with zero `.text` instruction patching. Closing a notebook clears its scroll state, so swipes in books and documents stay untouched.
 
 ---
 
@@ -56,14 +56,14 @@ A single `./install.sh` command builds, deploys, and activates all three enhance
 
 - **Native toolbar button**: Injects a microphone icon directly into the official notebook toolbar right above the divider.
 - **One-tap start / stop**: Tap the microphone to start recording (the icon switches to a stop square); tap again to finish and save.
-- **Workspace recording indicator** shows the recording notebook below the search bar. Only one notebook can record at a time. Tapping the microphone in another notebook shows a warning and keeps the original recording running. Return to the original notebook to stop and save.
-- **Deletion protection** checks the native permanent-delete target against the recording owner, including at confirmation. Stop the recording before deleting its notebook. The guard requires the local recorder bridge to authorize deletion.
+- **Workspace recording indicator** shows the recording notebook below the search bar. Only one notebook can record at a time. Tapping the microphone in another notebook shows a warning and keeps the original recording running. Return to the original notebook to stop and save. If that notebook leaves the device, the microphone in any notebook stops and saves the recording.
+- **Deletion protection** checks the native permanent-delete target against the recording owner, including at confirmation. Deleting a folder checks every notebook below it. Stop the recording before deleting its notebook or a folder that contains it. The guard requires the local recorder bridge to authorize deletion.
 - **Page-linked WAV recordings**: Captures **16 kHz, 16-bit mono PCM WAV** audio via ALSA `arecord` (`hw:0,14`) and saves it to:
   ```text
   documents/Recordings/<NotebookId>/<PageId>/<YYYY-MM-DD_HH-MM-SS>-<id>.wav
   ```
-  Files are directly accessible over USB. Turning or scrolling pages while recording keeps the WAV linked to the page where recording started.
-- **Privilege-separated daemon**: A tiny `luajit` Unix-socket bridge (`bridge.lua`) accepts only `status` and `toggle` requests from UID `9000` (`framework`), while audio capture runs unprivileged as `voicetranscriptiond`.
+  Files are directly accessible over USB. Turning or scrolling pages while recording keeps the WAV linked to the page where recording started. The bridge journals the page events of the open notebook, so the page stays known after the system log rotates.
+- **Privilege-separated daemon**: A tiny `luajit` Unix-socket bridge (`bridge.lua`) accepts only `status`, `toggle`, and delete-check requests from UID `9000` (`framework`), while audio capture runs unprivileged as `voicetranscriptiond`.
 
 </td>
 </tr>
@@ -153,8 +153,8 @@ All three features operate on disjoint subsystems and coexist cleanly inside a s
 
 | Feature | Mechanism | Runtime Directory | Persistent Changes |
 | --- | --- | --- | --- |
-| **Continuous Notes** | 7 pure vtable hooks in `KPPMainAppV2` | `/var/run/kindle-continuous-notes` | None (session-only) |
-| **Notebook Recorder** | 2 toolbar hooks in `KPPMainAppV2` + `luajit` Unix socket | `/var/run/kindle-notebook-recorder` | Saved WAVs in `documents/Recordings/` |
+| **Continuous Notes** | 10 pure vtable hooks in `KPPMainAppV2` | `/var/run/kindle-continuous-notes` | None (session-only) |
+| **Notebook Recorder** | 2 toolbar hooks and 2 delete-action vtable hooks in `KPPMainAppV2` + `luajit` Unix socket | `/var/run/kindle-notebook-recorder` | Saved WAVs in `documents/Recordings/` |
 | **Pen Pressure** | LIPC `com.lab126.wetinkhandler setAllInOneCustomConfig` | `/var/run/kindle-pen-pressure` | Recorded stroke widths in native notebooks |
 
 - **Zero root filesystem writes**: All binaries and scripts live in `/var/run` (tmpfs). Rebooting the Kindle cleanly removes all hooks; re-run `./install.sh install kindle` after a reboot to re-enable.
@@ -173,7 +173,7 @@ kindle-notebook-plus/
 ├── continuous-notes/
 │   ├── continuous_notes.c     # 1/4-page scroll, stroke splitting, seam divider, auto-add page
 │   ├── divider.svg            # 4 px solid black page seam divider
-│   └── hook.sh                # 7-slot vtable installer / remover
+│   └── hook.sh                # 10-slot vtable installer / remover
 ├── recorder/
 │   ├── native-toolbar.c       # Native toolbar button hook (5 KB freestanding ARM32 .so)
 │   ├── bridge.lua             # UID-9000-checked Unix socket bridge
