@@ -27,7 +27,9 @@ case "${1:-}" in
         wait "$mic_pid"
         result=$?
         set -e
-        if [ -s "$draft" ] && [ "$(wc -c < "$draft")" -gt 44 ]; then
+        # BusyBox wc scans the whole WAV and can outlast the toolbar's stop timeout.
+        size=$(stat -c %s "$draft")
+        if [ "$size" -gt 44 ]; then
             chmod 660 "$draft"
             mv "$draft" "$destination"
         else
@@ -138,7 +140,7 @@ case "${1:-}" in
             # and stop waiting once a failed worker has exited.
             i=0
             while [ $i -lt 50 ]; do
-                size=$(wc -c 2>/dev/null < "$draft" || :)
+                size=$(stat -c %s "$draft" 2>/dev/null || :)
                 if recording && [ "${size:-0}" -gt 44 ]; then
                     printf '%s\n' recording
                     exit 0
